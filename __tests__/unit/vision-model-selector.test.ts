@@ -279,7 +279,11 @@ describe("VisionModelSelectorComponent", () => {
   it("packs the legend into rows that fit, count first and no key split", () => {
     const { text, component } = build();
     const lines = text().split(String.fromCharCode(10));
-    const flat = (line: string) => line.replace(/^│ | +│$/g, "").replace(/\s+/g, " ");
+    const flat = (line: string) =>
+      line
+        .replace(/\x1b\[[0-9;]*m/g, "")
+        .replace(/^│ | +│$/g, "")
+        .replace(/\s+/g, " ");
     const first = lines.find((l) => l.includes("4 models"))!;
     expect(flat(first).startsWith("4 models · [Space] Primary")).toBe(true);
 
@@ -489,5 +493,79 @@ describe("VisionModelSelectorComponent", () => {
     component.handleInput(ENTER); // stop typing
     component.handleInput(ENTER); // save
     expect(done.mock.calls[0][0].ref).toBe("p/a");
+  });
+
+  it("probes before accepting primary, shows latency on pass, and rejects on failure", async () => {
+    const onUpdate = vi.fn();
+    const onProbe = vi.fn(async (ref: string) =>
+      ref === "p/a"
+        ? { ok: true, latencyMs: 320 }
+        : { ok: false, latencyMs: 180, reason: "HTTP 400 invalid model" },
+    );
+    const done = vi.fn();
+    const component = new VisionModelSelectorComponent(
+      theme,
+      [
+        { provider: "p", id: "a", name: "A", input: ["text", "image"], reasoning: true },
+        { provider: "p", id: "b", name: "B", input: ["text", "image"], reasoning: true },
+      ],
+      null,
+      false,
+      "medium",
+      false,
+      done,
+      [],
+      undefined,
+      { onProbe, onUpdate },
+    );
+
+    // Select p/a (passes)
+    component.handleInput(DOWN); // None -> p/a
+    component.handleInput(" ");
+    expect(component.render(100).join("\n")).toContain("testing…");
+    await vi.waitFor(() => expect(component.render(100).join("\n")).toContain("✓ primary · 320ms"));
+
+    // Try p/b as fallback (fails -> rejected, not added)
+    component.handleInput(DOWN); // p/a -> p/b
+    component.handleInput("\t");
+    await vi.waitFor(() => expect(component.render(100).join("\n")).toContain("✗ error (180ms)"));
+    expect(component.render(100).join("\n")).toContain("HTTP 400 invalid model");
+
+    // Save: primary is p/a, fallbacks is empty
+    component.handleInput(ENTER);
+    expect(done.mock.calls[0][0].ref).toBe("p/a");
+    expect(done.mock.calls[0][0].fallbackModels).toEqual([]);
+    expect(onUpdate).toHaveBeenCalled();
+  });
+
+  it("aborts in-flight probe when cancelled with Esc", () => {
+    let aborted = false;
+    const onProbe = vi.fn(
+      (_ref: string, signal: AbortSignal) =>
+        new Promise<{ ok: boolean; latencyMs: number }>(() => {
+          signal.addEventListener("abort", () => {
+            aborted = true;
+          });
+        }),
+    );
+    const done = vi.fn();
+    const component = new VisionModelSelectorComponent(
+      theme,
+      [{ provider: "p", id: "a", name: "A", input: ["text", "image"], reasoning: true }],
+      null,
+      false,
+      "medium",
+      false,
+      done,
+      [],
+      undefined,
+      { onProbe },
+    );
+
+    component.handleInput(DOWN);
+    component.handleInput(" ");
+    component.handleInput("\x1b"); // Esc
+    expect(aborted).toBe(true);
+    expect(done.mock.calls[0][0].cancelled).toBe(true);
   });
 });

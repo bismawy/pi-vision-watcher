@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-11-29
+
 ### Added
 - Live vision probe in the `/vision-model` picker: selecting a primary (`Space`) or fallback (`Tab`) first sends the tiny 2-band PNG probe. A passing model is accepted with its latency shown (`✓ primary · 420ms`, `✓ fallback 1 · 810ms`); a failing model is rejected in place with the upstream error and latency (`✗ error (180ms)`) so dead endpoints never enter the failover chain. In-flight probes abort on Esc/Enter.
 

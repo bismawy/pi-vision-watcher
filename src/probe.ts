@@ -76,6 +76,10 @@ export interface ProbeCacheEntry {
   detail?: string;
 }
 
+export type ProbeDetailedResult =
+  | { ok: true; latencyMs: number; entry: ProbeCacheEntry }
+  | { ok: false; latencyMs: number; reason: string; entry?: ProbeCacheEntry };
+
 export type ProbeCompleteFn = (
   model: Model<Api>,
   modelRegistry: Partial<ModelRegistry>,
@@ -349,11 +353,31 @@ export class VisionProbeCache {
     if (existing) return existing;
 
     const task = this.executeProbe(model, modelRegistry, baseUrl, options?.signal, options?.timeoutMs ?? this.timeoutMs)
+      .then((res) => res.entry ?? null)
       .finally(() => {
         this.inflight.delete(inflightKey);
       });
     this.inflight.set(inflightKey, task);
     return task;
+  }
+
+  /** Run a live 2-band PNG vision probe and return latency + failure reason.
+   *  Always hits the endpoint (bypasses cache) so interactive pickers verify
+   *  current reachability; still persists confirmed `vision: true/false` results. */
+  async probeDetailed(
+    model: Model<Api>,
+    modelRegistry: Partial<ModelRegistry> | undefined | null,
+    options?: { signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<ProbeDetailedResult> {
+    if (!model?.provider || !model?.id || !model?.api) {
+      return { ok: false, latencyMs: 0, reason: "invalid model definition" };
+    }
+    if (!modelRegistry?.getApiKeyAndHeaders) {
+      return { ok: false, latencyMs: 0, reason: "model registry unavailable" };
+    }
+    const providerCfg = modelRegistry.getProvider?.(model.provider);
+    const baseUrl = model.baseUrl || providerCfg?.baseUrl;
+    return this.executeProbe(model, modelRegistry, baseUrl, options?.signal, options?.timeoutMs ?? this.timeoutMs);
   }
 
   private async executeProbe(
@@ -362,14 +386,18 @@ export class VisionProbeCache {
     baseUrl: string | undefined,
     parentSignal: AbortSignal | undefined,
     timeoutMs: number,
-  ): Promise<ProbeCacheEntry | null> {
+  ): Promise<ProbeDetailedResult> {
+    const startedAt = Date.now();
+    const elapsed = () => Math.max(1, Date.now() - startedAt);
     let auth: Awaited<ReturnType<ModelRegistry["getApiKeyAndHeaders"]>>;
     try {
       auth = await modelRegistry.getApiKeyAndHeaders!(model);
-    } catch {
-      return null;
+    } catch (err) {
+      return { ok: false, latencyMs: elapsed(), reason: err instanceof Error ? err.message : "auth lookup failed" };
     }
-    if (!auth?.ok || !auth.apiKey) return null;
+    if (!auth?.ok || !auth.apiKey) {
+      return { ok: false, latencyMs: elapsed(), reason: "missing API key" };
+    }
     const headers: Record<string, string> | undefined = auth.headers
       ? Object.fromEntries(
           Object.entries(auth.headers).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
@@ -401,12 +429,16 @@ export class VisionProbeCache {
     const probeModel: Model<Api> = { ...model, input: ["text", "image"] };
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
     const onParentAbort = () => controller.abort();
     if (parentSignal) {
       if (parentSignal.aborted) {
         clearTimeout(timer);
-        return null;
+        return { ok: false, latencyMs: elapsed(), reason: "aborted" };
       }
       parentSignal.addEventListener("abort", onParentAbort, { once: true });
     }
@@ -420,20 +452,28 @@ export class VisionProbeCache {
         reasoning: undefined,
         sessionId: `pi-vision-watcher-probe:${model.provider}:${model.id}`,
       });
+      const latencyMs = elapsed();
 
       if (response.stopReason === "error") {
         const errText = assistantErrorText(response);
         if (isImageNotSupportedError(errText)) {
-          return this.record(model.provider, model.id, {
+          const entry = this.record(model.provider, model.id, {
             vision: false,
             source: "probe",
             baseUrl,
             detail: `rejected image: ${errText.slice(0, 140)}`,
           });
+          return { ok: false, latencyMs, reason: errText || "image not supported", entry };
         }
-        return null;
+        return { ok: false, latencyMs, reason: errText || "provider error" };
       }
-      if (response.stopReason === "aborted") return null;
+      if (response.stopReason === "aborted") {
+        return {
+          ok: false,
+          latencyMs,
+          reason: timedOut ? `timed out after ${Math.round(timeoutMs / 1000)}s` : "aborted",
+        };
+      }
 
       const text = response.content
         .filter((b): b is TextContent => b.type === "text")
@@ -441,38 +481,45 @@ export class VisionProbeCache {
         .join("\n")
         .trim();
 
-      if (!text) return null;
-      if (isSoftProviderErrorText(text)) return null;
+      if (!text) return { ok: false, latencyMs, reason: "empty response" };
+      if (isSoftProviderErrorText(text)) return { ok: false, latencyMs, reason: text.slice(0, 120) };
 
       const verdict = parseProbeColorAnswer(text, topColor, bottomColor);
       if (verdict === "match") {
-        return this.record(model.provider, model.id, {
+        const entry = this.record(model.provider, model.id, {
           vision: true,
           source: "probe",
           baseUrl,
           detail: `verified ${topColor.name}/${bottomColor.name}`,
         });
+        return { ok: true, latencyMs, entry };
       }
       if (verdict === "mismatch") {
-        return this.record(model.provider, model.id, {
+        const entry = this.record(model.provider, model.id, {
           vision: false,
           source: "probe",
           baseUrl,
           detail: `expected ${topColor.name}/${bottomColor.name}, got "${text.slice(0, 80)}"`,
         });
+        return { ok: false, latencyMs, reason: "text-only (could not see image)", entry };
       }
-      return null;
+      return { ok: false, latencyMs, reason: "inconclusive vision response" };
     } catch (err) {
+      const latencyMs = elapsed();
+      if (timedOut) {
+        return { ok: false, latencyMs, reason: `timed out after ${Math.round(timeoutMs / 1000)}s` };
+      }
       const msg = err instanceof Error ? err.message : String(err);
       if (isImageNotSupportedError(msg)) {
-        return this.record(model.provider, model.id, {
+        const entry = this.record(model.provider, model.id, {
           vision: false,
           source: "probe",
           baseUrl,
           detail: `rejected image: ${msg.slice(0, 140)}`,
         });
+        return { ok: false, latencyMs, reason: msg || "image not supported", entry };
       }
-      return null;
+      return { ok: false, latencyMs, reason: msg || "request failed" };
     } finally {
       clearTimeout(timer);
       parentSignal?.removeEventListener("abort", onParentAbort);

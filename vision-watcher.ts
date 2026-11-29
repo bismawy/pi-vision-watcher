@@ -1528,6 +1528,17 @@ async function showSelector(ctx: ExtensionCommandContext): Promise<void> {
       (r) => done(r),
       config.fallbackModels,
       ctx.thinkingLevel,
+      {
+        onProbe: async (ref, signal) => {
+          const target = resolveVisionModel(ctx.modelRegistry, ref);
+          if (!target) return { ok: false, latencyMs: 0, reason: "model not found in registry" };
+          const res = await probeCache.probeDetailed(target, ctx.modelRegistry, { signal });
+          return res.ok
+            ? { ok: true, latencyMs: res.latencyMs }
+            : { ok: false, latencyMs: res.latencyMs, reason: res.reason };
+        },
+        onUpdate: () => tui.requestRender(),
+      },
     );
     return {
       render(width: number) {

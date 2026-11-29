@@ -91,8 +91,6 @@ const REORDER_DOWN_KEY = Key.alt("down");
  *  owns the field. The old chords stay as aliases for muscle memory: `alt+a`
  *  (Windows/macOS) and `ctrl+alt+a` (Linux, where AltGr takes `alt+a` on intl
  *  layouts), and `ctrl+shift+r` for reset. */
-const ASYNC_KEY_HINT = "[A]";
-const RESET_KEY_HINT = "[R]";
 
 /** Provider ids that don't title-case cleanly. Everything else falls back to
  *  word-capitalisation (`custom-openrouter-ai` → "Custom Openrouter AI"). */
@@ -160,6 +158,28 @@ interface ListLine {
 
 type ListEntry = ListRow | ListLine;
 
+export interface SelectorProbeOutcome {
+  ok: boolean;
+  latencyMs: number;
+  reason?: string;
+}
+
+export type SelectorProbeFn = (ref: string, signal: AbortSignal) => Promise<SelectorProbeOutcome>;
+
+export interface VisionModelSelectorOptions {
+  /** Optional live vision probe run before accepting a newly selected primary
+   *  or fallback model. When omitted, selection is immediate (legacy/test mode). */
+  onProbe?: SelectorProbeFn;
+  /** Called after async state changes (e.g. probe completion) so the host TUI
+   *  can schedule a re-render. */
+  onUpdate?: () => void;
+}
+
+type ProbeState =
+  | { status: "testing" }
+  | { status: "ok"; latencyMs: number }
+  | { status: "error"; latencyMs: number; reason: string };
+
 export interface VisionModelSelectorResult {
   /** The selected "provider/id", or null if the user picked "None" / cancelled. */
   ref: string | null;
@@ -207,6 +227,11 @@ export class VisionModelSelectorComponent implements Component {
   /** Whether the user explicitly toggled primary with Space or edited the fallback chain. */
   private touchedPrimary = false;
   private editedChain = false;
+  private readonly onProbe?: SelectorProbeFn;
+  private readonly onUpdate?: () => void;
+  private probeStates = new Map<string, ProbeState>();
+  private activeProbes = new Map<string, AbortController>();
+  private closed = false;
 
   private _focused = false;
   get focused(): boolean {
@@ -235,8 +260,11 @@ export class VisionModelSelectorComponent implements Component {
     done: (result: VisionModelSelectorResult) => void,
     currentFallbacks: string[] = [],
     borderLevel?: Parameters<Theme["getThinkingBorderColor"]>[0],
+    options?: VisionModelSelectorOptions,
   ) {
     this.borderLevel = borderLevel;
+    this.onProbe = options?.onProbe;
+    this.onUpdate = options?.onUpdate;
     this.theme = theme;
     this.done = done;
     this.currentRef = currentRef;
@@ -422,7 +450,20 @@ export class VisionModelSelectorComponent implements Component {
     // model and pressing Enter works intuitively on first setup.
     if (kb.matches(data, "tui.select.confirm") || matchesKey(data, Key.ctrl("s"))) {
       const item = this.filteredItems[this.selectedIndex];
-      if (item && (this.searchInput.getValue() || (this.currentRef === null && !this.touchedPrimary && !this.editedChain && item.ref !== null))) {
+      const shouldAdopt =
+        item &&
+        (this.searchInput.getValue() ||
+          (this.currentRef === null && !this.touchedPrimary && !this.editedChain && item.ref !== null));
+      if (shouldAdopt) {
+        if (
+          this.onProbe &&
+          item.ref !== null &&
+          item.ref !== this.currentRef &&
+          this.probeStates.get(item.ref)?.status !== "ok"
+        ) {
+          this.runProbeAndApply(item.ref, "primary");
+          return;
+        }
         this.currentRef = item.ref;
       }
       this.save();
@@ -598,29 +639,40 @@ export class VisionModelSelectorComponent implements Component {
     const count = this.searchInput.getValue()
       ? `${this.filteredItems.filter((i) => !i.none).length} matches`
       : `${totalCount} models`;
-    const confirm = keyText("tui.select.confirm");
-    const keys = [
-      "[Space] Primary",
-      "[Tab] Fallback",
-      "[Shift+tab] Think",
-      `${ASYNC_KEY_HINT} Async ${this.asyncClipboardHandoff ? "on" : "off"}`,
-      "[/] Filter",
-      `${RESET_KEY_HINT} Reset`,
-      `[${confirm.charAt(0).toUpperCase()}${confirm.slice(1)}] Save`,
-      "[Esc] Cancel",
+    const confirmRaw = keyText("tui.select.confirm");
+    const confirm = confirmRaw.charAt(0).toUpperCase() + confirmRaw.slice(1);
+    const keys: Array<[string, string]> = [
+      ["Space", "Primary"],
+      ["Tab", "Fallback"],
+      ["Shift+tab", "Think"],
+      ["A", `Async ${this.asyncClipboardHandoff ? "on" : "off"}`],
+      ["/", "Filter"],
+      ["R", "Reset"],
+      [confirm, "Save"],
+      ["Esc", "Cancel"],
     ];
+
+    // arnative footer grammar: dim brackets frame every keycap, the key glyph
+    // inside takes the accent-soft tier, labels and separators stay dim. Paint
+    // labels and separators dim up front — never wrap the whole line in
+    // fg("dim"), because the reset at the end of the first painted keycap
+    // erases it. The keys are chrome, not content.
+    const accentSoft = softPainter(this.theme, "accent", "accent");
+    const dim = (text: string) => this.theme.fg("dim", text);
+    const paintedKeys = keys.map(([key, label]) => `${dim("[")}${accentSoft(key)}${dim(`] ${label}`)}`);
 
     // The count sits in front of the first row, so the first row's budget is
     // narrower than the frame by exactly that prefix.
     const prefix = `${count} · `;
+    const sep = dim("  ");
     const rows: string[] = [];
     let row = "";
-    for (const key of keys) {
-      const next = row ? `${row}  ${key}` : key;
+    for (const painted of paintedKeys) {
+      const next = row ? `${row}${sep}${painted}` : painted;
       const budget = rows.length === 0 ? width - visibleWidth(prefix) : width;
       if (row && visibleWidth(next) > budget) {
         rows.push(row);
-        row = key;
+        row = painted;
       } else {
         row = next;
       }
@@ -629,11 +681,9 @@ export class VisionModelSelectorComponent implements Component {
 
     // No prefix: boxRow's own pad is the one space, exactly like the providers
     // legend row. The count takes the accent so it is the first thing the eye
-    // lands on; the keys stay dim so they do not compete with the list.
+    // lands on; keycaps stay accent-soft, the glue and labels stay dim.
     return rows.map((line, index) =>
-      index === 0
-        ? `${this.theme.fg("accent", count)}${this.theme.fg("dim", ` · ${line}`)}`
-        : this.theme.fg("dim", line),
+      index === 0 ? `${this.theme.fg("accent", count)}${dim(" · ")}${line}` : line,
     );
   }
 
@@ -663,26 +713,97 @@ export class VisionModelSelectorComponent implements Component {
    *  (the chain is tried in order, so the config array must be deterministic
    *  rather than Set-iteration order). */
   private toggleFallback(ref: string): void {
-    this.editedChain = true;
     if (this.fallbacks.has(ref)) {
+      this.editedChain = true;
       this.fallbacks.delete(ref);
       this.notice = null;
-    } else if (this.fallbacks.size >= MAX_FALLBACKS) {
-      this.notice = `max ${MAX_FALLBACKS} fallbacks — remove one first (${FALLBACK_KEY_HINT})`;
-    } else {
-      this.fallbacks.add(ref);
-      this.notice = null;
+      this.updateList();
+      return;
     }
+    if (this.fallbacks.size >= MAX_FALLBACKS) {
+      this.notice = `max ${MAX_FALLBACKS} fallbacks — remove one first (${FALLBACK_KEY_HINT})`;
+      this.updateList();
+      return;
+    }
+    if (this.onProbe && this.probeStates.get(ref)?.status !== "ok") {
+      this.runProbeAndApply(ref, "fallback");
+      return;
+    }
+    this.editedChain = true;
+    this.fallbacks.add(ref);
+    this.notice = null;
     this.updateList();
   }
 
   /** Space toggles the primary describer; picking the current one again clears
    *  it (same as the None row), so one key both sets and unsets. */
   private selectPrimary(ref: string | null): void {
+    if (ref === null || this.currentRef === ref) {
+      this.touchedPrimary = true;
+      this.currentRef = null;
+      this.notice = null;
+      this.updateList();
+      return;
+    }
+    if (this.onProbe && this.probeStates.get(ref)?.status !== "ok") {
+      this.runProbeAndApply(ref, "primary");
+      return;
+    }
     this.touchedPrimary = true;
-    this.currentRef = this.currentRef === ref ? null : ref;
+    this.currentRef = ref;
     this.notice = null;
     this.updateList();
+  }
+
+  private runProbeAndApply(ref: string, target: "primary" | "fallback"): void {
+    if (!this.onProbe || this.activeProbes.has(ref)) return;
+    const controller = new AbortController();
+    this.activeProbes.set(ref, controller);
+    this.probeStates.set(ref, { status: "testing" });
+    this.notice = null;
+    this.updateList();
+    this.onUpdate?.();
+
+    void this.onProbe(ref, controller.signal)
+      .then((res) => {
+        if (this.closed || controller.signal.aborted) return;
+        if (res.ok) {
+          this.probeStates.set(ref, { status: "ok", latencyMs: res.latencyMs });
+          if (target === "primary") {
+            this.touchedPrimary = true;
+            this.currentRef = ref;
+          } else if (this.fallbacks.size < MAX_FALLBACKS) {
+            this.editedChain = true;
+            this.fallbacks.add(ref);
+          }
+          this.notice = null;
+        } else {
+          const reason = (res.reason || "vision check failed").replace(/\s+/g, " ").trim().slice(0, 140);
+          this.probeStates.set(ref, { status: "error", latencyMs: res.latencyMs, reason });
+          this.notice = `${ref} rejected (${res.latencyMs}ms): ${reason}`;
+        }
+      })
+      .catch((err) => {
+        if (this.closed || controller.signal.aborted) return;
+        const reason = (err instanceof Error ? err.message : String(err)).replace(/\s+/g, " ").trim().slice(0, 140);
+        this.probeStates.set(ref, { status: "error", latencyMs: 0, reason });
+        this.notice = `${ref} rejected: ${reason}`;
+      })
+      .finally(() => {
+        this.activeProbes.delete(ref);
+        if (!this.closed) {
+          this.updateList();
+          this.onUpdate?.();
+        }
+      });
+  }
+
+  private abortAllProbes(): void {
+    this.closed = true;
+    for (const controller of this.activeProbes.values()) {
+      controller.abort();
+    }
+    this.activeProbes.clear();
   }
 
   private itemByRef(ref: string): DisplayItem | undefined {
@@ -792,11 +913,22 @@ export class VisionModelSelectorComponent implements Component {
       // The None row counts as picked when nothing is, so it carries the
       // "(no handoff)" fact the way a picked row carries its own.
       const isPicked = item.none ? this.currentRef === null : isPrimary || chainIndex >= 0;
-      const role = isPrimary
-        ? this.theme.fg("accent", "✓ primary")
-        : chainIndex >= 0
-          ? this.tone(`✓ fallback ${chainIndex + 1}`)
-          : null;
+      const probe = item.ref ? this.probeStates.get(item.ref) : undefined;
+      const latencySuffix = probe?.status === "ok" ? ` · ${probe.latencyMs}ms` : "";
+      let role: string | null;
+      if (probe?.status === "testing") {
+        role = this.theme.fg("warning", "◌ testing…");
+      } else if (isPrimary) {
+        role = this.theme.fg("accent", `✓ primary${latencySuffix}`);
+      } else if (chainIndex >= 0) {
+        role = this.tone(`✓ fallback ${chainIndex + 1}${latencySuffix}`);
+      } else if (probe?.status === "error") {
+        role = this.theme.fg("error", `✗ error (${probe.latencyMs}ms)`);
+      } else if (probe?.status === "ok") {
+        role = this.theme.fg("dim", `✓ ${probe.latencyMs}ms`);
+      } else {
+        role = null;
+      }
       this.listEntries.push({
         kind: "row",
         prefix,
@@ -888,6 +1020,7 @@ export class VisionModelSelectorComponent implements Component {
   }
 
   private save(): void {
+    this.abortAllProbes();
     this.done({
       ref: this.currentRef,
       cancelled: false,
@@ -899,6 +1032,7 @@ export class VisionModelSelectorComponent implements Component {
   }
 
   private finish(cancelled: boolean): void {
+    this.abortAllProbes();
     this.done({
       ref: null,
       cancelled,

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync, mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import {
   DEFAULT_CONFIG,
@@ -302,7 +302,7 @@ describe("config round-trip via PI_CODING_AGENT_DIR", () => {
 
   it("writes to ~/.pi-equivalent/extensions/pi-vision-watcher.json", () => {
     const path = writeConfig({ ...DEFAULT_CONFIG, visionModel: "openai/gpt-4o" });
-    expect(path).toBe(join(tmpHome, "extensions", "pi-vision-watcher.json"));
+    expect(path).toBe(join(tmpHome, "pi-vision-watcher", "pi-vision-watcher.json"));
     expect(existsSync(path)).toBe(true);
 
     const onDisk = JSON.parse(readFileSync(path, "utf8")) as VisionHandoffConfig;
@@ -328,14 +328,33 @@ describe("config round-trip via PI_CODING_AGENT_DIR", () => {
   });
 
   it("readConfig tolerates a corrupt file", () => {
-    const dir = join(tmpHome, "extensions");
+    const dir = join(tmpHome, "pi-vision-watcher");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "pi-vision-watcher.json"), "{not json", "utf8");
     expect(readConfig()).toEqual(DEFAULT_CONFIG);
   });
 
-  it("getConfigPath points at extensions/pi-vision-watcher.json", () => {
-    expect(getConfigPath()).toBe(join(tmpHome, "extensions", "pi-vision-watcher.json"));
+  it("migrates legacy config/cache/log files into the data directory", () => {
+    const legacyCfg = join(tmpHome, "extensions", "pi-vision-watcher.json");
+    mkdirSync(join(tmpHome, "extensions"), { recursive: true });
+    writeFileSync(legacyCfg, JSON.stringify({ ...DEFAULT_CONFIG, visionModel: "ollama/llava" }), "utf8");
+    const legacyProbe = join(tmpHome, "cache", "pi-vision-watcher", "capabilities.json");
+    mkdirSync(dirname(legacyProbe), { recursive: true });
+    writeFileSync(legacyProbe, JSON.stringify({ version: 1, models: {} }), "utf8");
+    const legacyLog = join(tmpHome, "logs", "pi-vision-watcher", "errors.log");
+    mkdirSync(dirname(legacyLog), { recursive: true });
+    writeFileSync(legacyLog, "{\"test\":1}\n", "utf8");
+
+    // Accessing the config path triggers the migration.
+    expect(getConfigPath()).toBe(join(tmpHome, "pi-vision-watcher", "pi-vision-watcher.json"));
+    expect(existsSync(legacyCfg)).toBe(false);
+    expect(readConfig().visionModel).toBe("ollama/llava");
+    expect(existsSync(join(tmpHome, "pi-vision-watcher", "capabilities.json"))).toBe(true);
+    expect(existsSync(join(tmpHome, "pi-vision-watcher", "logs", "errors.log"))).toBe(true);
+  });
+
+  it("getConfigPath points at pi-vision-watcher/pi-vision-watcher.json", () => {
+    expect(getConfigPath()).toBe(join(tmpHome, "pi-vision-watcher", "pi-vision-watcher.json"));
   });
 });
 

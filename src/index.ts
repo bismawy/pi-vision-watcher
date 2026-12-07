@@ -1,26 +1,67 @@
 /**
  * Shared constants, types, and utilities for pi-vision-watcher.
  *
- * Config lives at ~/.pi/agent/extensions/pi-vision-watcher.json — the same
- * convention pi-model-sort uses for picker-backed extensions.
+ * Config lives at ~/.pi/agent/pi-vision-watcher/pi-vision-watcher.json — one
+ * self-contained data directory for the extension, the same convention
+ * pi-decision-eye uses. Earlier versions wrote to
+ * ~/.pi/agent/extensions/pi-vision-watcher.json; {@link migrateLegacyDataDirs}
+ * moves that file (and the legacy cache/log locations) on first access.
  */
 
 import type { ThinkingLevel } from "@earendil-works/pi-ai";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 export * from "./usage.js";
 
-/** Subdirectory under the pi agent dir where picker extensions store config. */
-const CONFIG_SUBDIR = "extensions";
+/** The extension's self-contained data subdirectory under the pi agent dir. */
+export const DATA_SUBDIR = "pi-vision-watcher";
 
 /** Config file name. */
 export const CONFIG_FILENAME = "pi-vision-watcher.json";
 
-/** Full config path: ~/.pi/agent/extensions/pi-vision-watcher.json */
+/** Directory holding all pi-vision-watcher state:
+ *  ~/.pi/agent/pi-vision-watcher (overridable via $PI_CODING_AGENT_DIR). */
+export function getDataDir(): string {
+  return join(getAgentDir(), DATA_SUBDIR);
+}
+
+/** Legacy file/dir locations from before the data directory was introduced,
+ *  each mapped to its new home. Migrated (moved) by
+ *  {@link migrateLegacyDataDirs} the first time any path accessor runs. */
+const LEGACY_PATHS: readonly { from: string; to: string }[] = [
+  { from: join("extensions", CONFIG_FILENAME), to: CONFIG_FILENAME },
+  { from: join("cache", DATA_SUBDIR, "capabilities.json"), to: "capabilities.json" },
+  { from: join("logs", DATA_SUBDIR, "errors.log"), to: join("logs", "errors.log") },
+  { from: join("logs", DATA_SUBDIR, "errors.log.1"), to: join("logs", "errors.log.1") },
+];
+
+/** Move legacy config/cache/log files into the extension data directory.
+ *  Idempotent, best-effort (never throws), and a no-op when no legacy files
+ *  exist (a few existsSync calls — cheap enough to run on every access).
+ *  A file is only moved when its new location does not already exist, so a
+ *  fresh canonical file always wins. */
+export function migrateLegacyDataDirs(): void {
+  const agentDir = getAgentDir();
+  const dataDir = join(agentDir, DATA_SUBDIR);
+  for (const legacy of LEGACY_PATHS) {
+    try {
+      const from = join(agentDir, legacy.from);
+      const to = join(dataDir, legacy.to);
+      if (!existsSync(from) || existsSync(to)) continue;
+      if (!existsSync(dirname(to))) mkdirSync(dirname(to), { recursive: true });
+      renameSync(from, to);
+    } catch {
+      // Best-effort: a failed move just means the file is regenerated.
+    }
+  }
+}
+
+/** Full config path: ~/.pi/agent/pi-vision-watcher/pi-vision-watcher.json */
 export function getConfigPath(): string {
-  return join(getAgentDir(), CONFIG_SUBDIR, CONFIG_FILENAME);
+  migrateLegacyDataDirs();
+  return join(getDataDir(), CONFIG_FILENAME);
 }
 
 /** Description shown in the / commands list. */
@@ -496,10 +537,10 @@ export function readConfig(): VisionHandoffConfig {
   }
 }
 
-/** Write config to disk. Creates the directory if needed. Returns the path written. */
+/** Write config to disk. Creates the data directory if needed. Returns the path written. */
 export function writeConfig(config: VisionHandoffConfig): string {
   const path = getConfigPath();
-  const dir = join(getAgentDir(), CONFIG_SUBDIR);
+  const dir = getDataDir();
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true });
   }

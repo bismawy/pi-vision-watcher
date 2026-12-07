@@ -5,7 +5,7 @@
  * Extracted from the GLM 5.1 vision-handoff pipeline in pi-umans-provider and
  * generalized: instead of a hardcoded describer, the user picks any
  * vision-capable model from the registry via an interactive picker, and the
- * choice is persisted to ~/.pi/agent/extensions/pi-vision-watcher.json.
+ * choice is persisted to ~/.pi/agent/pi-vision-watcher/pi-vision-watcher.json.
  *
  * Pipeline (provider-agnostic via @earendil-works/pi-ai's complete()):
  *   before_agent_start → warm the description cache for attached images AND
@@ -1103,7 +1103,7 @@ async function handleHandoffCommand(ctx: ExtensionCommandContext, args: string):
         "  /vision-watcher clear          Clear the configured vision model",
         "  /vision-watcher help           This message",
         "",
-        "Config: ~/.pi/agent/extensions/pi-vision-watcher.json",
+        "Config: ~/.pi/agent/pi-vision-watcher/pi-vision-watcher.json",
         "Mechanism: before_agent_start warms a description cache; tool_result loads",
         "  read images through a dataloader (one batched vision call); context swaps",
         "  image blocks in the payload for the cached text description.",

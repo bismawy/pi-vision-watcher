@@ -387,7 +387,7 @@ describe("router-aware vision detection and Turn-1 forwarding", () => {
     await commands["vision-watcher"]("probe", { ...ctx, model: mercury });
     expect(notify.mock.calls.some((c) => String(c[0]).includes("router-text-only"))).toBe(true);
     await commands["vision-watcher"]("probe clear", ctx);
-    expect(existsSync(join(tmpHome, "cache", "pi-vision-watcher", "capabilities.json"))).toBe(true);
+    expect(existsSync(join(tmpHome, "pi-vision-watcher", "capabilities.json"))).toBe(true);
 
     // Switching/re-setting vision model via /vision-watcher model invalidates description cache
     const makeImgMsg = () => [

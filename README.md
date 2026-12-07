@@ -70,7 +70,7 @@ pi --extension ./vision-watcher.ts
 ## Architecture
 
 <details>
-<summary><b>Configuration</b> (<code>~/.pi/agent/extensions/pi-vision-watcher.json</code>)</summary>
+<summary><b>Configuration</b> (<code>~/.pi/agent/pi-vision-watcher/pi-vision-watcher.json</code>)</summary>
 
 ```json
 {
@@ -102,7 +102,7 @@ Most fields have sane defaults — `visionModel` is the only one you normally se
 <details>
 <summary><b>Diagnostics & Recovery</b></summary>
 
-- Failed vision calls log with stack traces to `~/.pi/agent/logs/pi-vision-watcher/errors.log` and degrade gracefully to `[Image: description unavailable]`.
+- Failed vision calls log with stack traces to `~/.pi/agent/pi-vision-watcher/logs/errors.log` and degrade gracefully to `[Image: description unavailable]`.
 - When a model falsely advertises image capability and 400s, the error is captured on `message_end`, `modelOverrides.<model>.input = ["text"]` is written to `models.json`, and the registry refreshes in-process.
 
 </details>

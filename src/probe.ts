@@ -23,18 +23,19 @@
 import type { Api, AssistantMessage, Context, ImageContent, Model, SimpleStreamOptions, TextContent } from "@earendil-works/pi-ai";
 import { completeSimple } from "@earendil-works/pi-ai/compat";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { deflateSync } from "node:zlib";
 import {
   assistantErrorText,
   formatModelRef,
+  getDataDir,
   isImageNotSupportedError,
   isSoftProviderErrorText,
+  migrateLegacyDataDirs,
 } from "./index.js";
 
-const CACHE_SUBPATH = join("cache", "pi-vision-watcher", "capabilities.json");
+const CACHE_FILENAME = "capabilities.json";
 
 /** Default TTL for cached runtime vision probe results (14 days). */
 export const DEFAULT_PROBE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
@@ -88,9 +89,10 @@ export type ProbeCompleteFn = (
 ) => Promise<AssistantMessage>;
 
 /** Path to the disk capability cache:
- *  `~/.pi/agent/cache/pi-vision-watcher/capabilities.json` (respects `$PI_CODING_AGENT_DIR`). */
+ *  `~/.pi/agent/pi-vision-watcher/capabilities.json` (respects `$PI_CODING_AGENT_DIR`). */
 export function getProbeCachePath(): string {
-  return join(getAgentDir(), CACHE_SUBPATH);
+  migrateLegacyDataDirs();
+  return join(getDataDir(), CACHE_FILENAME);
 }
 
 function crc32(buf: Buffer): number {

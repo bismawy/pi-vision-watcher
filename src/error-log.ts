@@ -4,7 +4,7 @@
  * Every describer failure (auth error, network error, abort, empty response,
  * stopReason error/aborted, timeout) and every user-facing "image description
  * failed" warning is appended as one JSONL line to
- *   ~/.pi/agent/logs/pi-vision-watcher/errors.log
+ *   ~/.pi/agent/pi-vision-watcher/logs/errors.log
  * (resolvable via $PI_CODING_AGENT_DIR, like every other pi path).
  *
  * This is the troubleshooting surface for the "image description failed —
@@ -25,9 +25,10 @@
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { migrateLegacyDataDirs } from "./index.js";
 
 /** Subdirectory under the pi agent dir holding this extension's logs. */
-const LOG_SUBDIR = "logs/pi-vision-watcher";
+const LOG_SUBDIR = join("pi-vision-watcher", "logs");
 /** Active log file name. */
 const LOG_FILENAME = "errors.log";
 
@@ -77,8 +78,9 @@ export interface VisionErrorLogEntry {
 }
 
 /** Directory holding this extension's logs:
- *  ~/.pi/agent/logs/pi-vision-watcher (overridable via $PI_CODING_AGENT_DIR). */
+ *  ~/.pi/agent/pi-vision-watcher/logs (overridable via $PI_CODING_AGENT_DIR). */
 export function getErrorLogDir(): string {
+  migrateLegacyDataDirs();
   return join(getAgentDir(), LOG_SUBDIR);
 }
 

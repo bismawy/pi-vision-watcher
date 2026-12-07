@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-07
+
 ### Changed
 - Consolidate all extension state into one data directory `~/.pi/agent/pi-vision-watcher/` (respecting `$PI_CODING_AGENT_DIR`): config moves from `extensions/pi-vision-watcher.json` to `pi-vision-watcher/pi-vision-watcher.json`, the probe capability cache moves from `cache/pi-vision-watcher/capabilities.json` to `pi-vision-watcher/capabilities.json`, and error logs move from `logs/pi-vision-watcher/` to `pi-vision-watcher/logs/`. Legacy files are migrated automatically on first access; a fresh canonical file always wins over a legacy copy.
 
@@ -198,4 +200,6 @@
 ### Added
 - Initial standalone release of `pi-vision-watcher` providing intelligent vision handoff to text-only coding models in Pi.
 ## [Unreleased]
+
+## [1.8.0] - 2026-12-07
 
